@@ -567,6 +567,7 @@ export function KeysPage() {
                       <Input
                         id={id}
                         type="password"
+                        placeholder="私钥口令（可选）"
                         autoComplete="new-password"
                         prefix={<LockKey size={14} />}
                         invalid={Boolean(errors.passphrase)}
