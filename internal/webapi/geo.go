@@ -509,8 +509,8 @@ func (a *API) geoManual(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in geoManualInput
-	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&in); err != nil {
-		apiError(w, 400, err)
+	if err := decodeJSONBody(w, r, &in, 1<<16); err != nil {
+		decodeJSONError(w, err)
 		return
 	}
 	in.CountryCode = strings.ToUpper(strings.TrimSpace(in.CountryCode))

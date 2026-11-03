@@ -18,6 +18,7 @@ import (
 	"onessh/internal/cryptox"
 	"onessh/internal/execx"
 	"onessh/internal/hostmanager"
+	"onessh/internal/jobs"
 	"onessh/internal/memoryx"
 	"onessh/internal/sshpool"
 	"onessh/internal/store"
@@ -36,7 +37,8 @@ func TestAdminKeyHostTokenLifecycle(t *testing.T) {
 	pool := sshpool.New(st, box)
 	defer pool.Close()
 	hosts := hostmanager.New(st, box, pool)
-	api := NewAPI(st, box, pool, hosts, nil, nil, nil, nil, memoryx.New(st, memoryx.EmbeddingConfig{}), nil).Handler()
+	jm := jobs.New(st, pool, execx.New(t.TempDir()), nil)
+	api := NewAPI(st, box, pool, hosts, nil, nil, jm, nil, memoryx.New(st, memoryx.EmbeddingConfig{}), nil).Handler()
 	call := func(method, path, body string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, path, strings.NewReader(body))
 		r.Header.Set("Content-Type", "application/json")
@@ -266,7 +268,8 @@ func TestTokensRejectUnknownDisabledToolGroups(t *testing.T) {
 	pool := sshpool.New(st, box)
 	defer pool.Close()
 	hosts := hostmanager.New(st, box, pool)
-	api := NewAPI(st, box, pool, hosts, nil, nil, nil, nil, memoryx.New(st, memoryx.EmbeddingConfig{}), nil).Handler()
+	jm := jobs.New(st, pool, execx.New(t.TempDir()), nil)
+	api := NewAPI(st, box, pool, hosts, nil, nil, jm, nil, memoryx.New(st, memoryx.EmbeddingConfig{}), nil).Handler()
 	call := func(method, path, body string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, path, strings.NewReader(body))
 		r.Header.Set("Content-Type", "application/json")
@@ -309,7 +312,8 @@ func TestUpdateTokenRoundTripDisabledToolsAndHostIDs(t *testing.T) {
 	pool := sshpool.New(st, box)
 	defer pool.Close()
 	hosts := hostmanager.New(st, box, pool)
-	api := NewAPI(st, box, pool, hosts, nil, nil, nil, nil, memoryx.New(st, memoryx.EmbeddingConfig{}), nil).Handler()
+	jm := jobs.New(st, pool, execx.New(t.TempDir()), nil)
+	api := NewAPI(st, box, pool, hosts, nil, nil, jm, nil, memoryx.New(st, memoryx.EmbeddingConfig{}), nil).Handler()
 	call := func(method, path, body string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, path, strings.NewReader(body))
 		r.Header.Set("Content-Type", "application/json")
@@ -400,7 +404,8 @@ func TestTokensCommandPolicyRoundTripAndValidation(t *testing.T) {
 	pool := sshpool.New(st, box)
 	defer pool.Close()
 	hosts := hostmanager.New(st, box, pool)
-	api := NewAPI(st, box, pool, hosts, nil, nil, nil, nil, memoryx.New(st, memoryx.EmbeddingConfig{}), nil).Handler()
+	jm := jobs.New(st, pool, execx.New(t.TempDir()), nil)
+	api := NewAPI(st, box, pool, hosts, nil, nil, jm, nil, memoryx.New(st, memoryx.EmbeddingConfig{}), nil).Handler()
 	call := func(method, path, body string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, path, strings.NewReader(body))
 		r.Header.Set("Content-Type", "application/json")
@@ -550,5 +555,138 @@ func TestAuditOutcomeFilter(t *testing.T) {
 	}
 	if conflict := get("ok=true&outcome=denied"); conflict.Code != http.StatusBadRequest {
 		t.Fatalf("同时传 ok 与 outcome 状态码 = %d %s", conflict.Code, conflict.Body.String())
+	}
+}
+
+func TestJobsHistoryPaginationAndHostFilter(t *testing.T) {
+	ctx := t.Context()
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	box, err := cryptox.New(bytes.Repeat([]byte{8}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool := sshpool.New(st, box)
+	defer pool.Close()
+	hosts := hostmanager.New(st, box, pool)
+	jm := jobs.New(st, pool, execx.New(t.TempDir()), nil)
+	api := NewAPI(st, box, pool, hosts, nil, nil, jm, nil, memoryx.New(st, memoryx.EmbeddingConfig{}), nil).Handler()
+
+	h1, err := st.CreateHost(ctx, store.Host{Name: "alpha", Addr: "127.0.0.1", Port: 22, Username: "root", AuthType: "password", PasswordEnc: []byte("x")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h2, err := st.CreateHost(ctx, store.Host{Name: "beta", Addr: "127.0.0.2", Port: 22, Username: "root", AuthType: "password", PasswordEnc: []byte("x")})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for i := 1; i <= 103; i++ {
+		hid := h1.ID
+		if i%2 == 0 {
+			hid = h2.ID
+		}
+		if err := st.CreateJob(ctx, store.Job{
+			ID:        "job-" + strconv.Itoa(1000+i),
+			HostID:    hid,
+			Command:   "echo ok",
+			Cwd:       "~",
+			Status:    "exited",
+			StartedAt: int64(1000 + i),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	w := httptest.NewRecorder()
+	api.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/jobs", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("GET /jobs = %d %s", w.Code, w.Body.String())
+	}
+	var first []struct {
+		Job struct {
+			ID        string `json:"id"`
+			StartedAt int64  `json:"started_at"`
+		} `json:"job"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &first); err != nil {
+		t.Fatal(err)
+	}
+	if len(first) != 100 {
+		t.Fatalf("GET /jobs 数量 = %d, 期望 100", len(first))
+	}
+
+	last := first[len(first)-1].Job
+	w2 := httptest.NewRecorder()
+	api.ServeHTTP(w2, httptest.NewRequest(http.MethodGet, "/jobs/history?before_ts="+strconv.FormatInt(last.StartedAt, 10)+"&before_id="+last.ID, nil))
+	if w2.Code != http.StatusOK {
+		t.Fatalf("GET /jobs/history = %d %s", w2.Code, w2.Body.String())
+	}
+	var page jobHistoryResponse
+	if err := json.Unmarshal(w2.Body.Bytes(), &page); err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Items) != 3 || page.NextBefore != nil {
+		t.Fatalf("第二页异常: len=%d next=%#v", len(page.Items), page.NextBefore)
+	}
+
+	wHost := httptest.NewRecorder()
+	api.ServeHTTP(wHost, httptest.NewRequest(http.MethodGet, "/jobs/history?host=beta&before_ts="+strconv.FormatInt(last.StartedAt, 10)+"&before_id="+last.ID, nil))
+	if wHost.Code != http.StatusOK {
+		t.Fatalf("GET /jobs/history?host=beta = %d %s", wHost.Code, wHost.Body.String())
+	}
+	var hostPage jobHistoryResponse
+	if err := json.Unmarshal(wHost.Body.Bytes(), &hostPage); err != nil {
+		t.Fatal(err)
+	}
+	if len(hostPage.Items) != 1 || hostPage.Items[0].Job.ID != "job-1002" {
+		t.Fatalf("按主机过滤历史异常: %#v", hostPage.Items)
+	}
+
+	wBad := httptest.NewRecorder()
+	api.ServeHTTP(wBad, httptest.NewRequest(http.MethodGet, "/jobs/history?before_ts=0&before_id=x", nil))
+	if wBad.Code != http.StatusBadRequest {
+		t.Fatalf("无效 before_ts 应 400, 实际 = %d", wBad.Code)
+	}
+}
+
+func TestDecodeJSONBodyReturns413WhenTooLarge(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	box, err := cryptox.New(bytes.Repeat([]byte{8}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool := sshpool.New(st, box)
+	defer pool.Close()
+	hosts := hostmanager.New(st, box, pool)
+	auth := NewAdminAuth("Pass1234", bytes.Repeat([]byte{3}, 32))
+	if err := auth.UseStore(st.DB); err != nil {
+		t.Fatal(err)
+	}
+	a := NewAPI(st, box, pool, hosts, nil, nil, nil, nil, memoryx.New(st, memoryx.EmbeddingConfig{}), nil)
+	a.Auth = auth
+	handler := a.Handler()
+
+	oversized := `{"name":"` + strings.Repeat("a", maxJSONBodyBytes+100) + `"}`
+	req := httptest.NewRequest(http.MethodPost, "/hosts", strings.NewReader(oversized))
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("超大 JSON 请求应返回 413, 实际 = %d %s", rec.Code, rec.Body.String())
+	}
+
+	oversizedPass := `{"current":"` + strings.Repeat("a", 5000) + `","new":"NewPass99"}`
+	reqPass := httptest.NewRequest(http.MethodPut, "/account/password", strings.NewReader(oversizedPass))
+	recPass := httptest.NewRecorder()
+	handler.ServeHTTP(recPass, reqPass)
+	if recPass.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("改密超大请求应返回 413, 实际 = %d %s", recPass.Code, recPass.Body.String())
 	}
 }

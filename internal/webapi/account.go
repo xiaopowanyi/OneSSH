@@ -11,7 +11,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log"
 	"net/http"
 	"os"
@@ -467,8 +466,8 @@ func (a *AdminAuth) accountPassword(w http.ResponseWriter, r *http.Request) {
 		Current string `json:"current"`
 		New     string `json:"new"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 4<<10)).Decode(&in); err != nil {
-		apiError(w, 400, err)
+	if err := decodeJSONBody(w, r, &in, 4<<10); err != nil {
+		decodeJSONError(w, err)
 		return
 	}
 	ip := clientIP(r)
@@ -524,8 +523,8 @@ func (a *AdminAuth) accountProfile(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Username string `json:"username"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 4<<10)).Decode(&in); err != nil {
-		apiError(w, 400, err)
+	if err := decodeJSONBody(w, r, &in, 4<<10); err != nil {
+		decodeJSONError(w, err)
 		return
 	}
 	name := strings.TrimSpace(in.Username)

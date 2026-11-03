@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -197,8 +196,12 @@ func (a *API) sftpStat(w http.ResponseWriter, r *http.Request) {
 	jsonOut(w, 200, map[string]any{"exists": true, "path": p, "entry": entryOf(c, path.Dir(p), info)})
 }
 
-func decodeBody(r *http.Request, v any) error {
-	if err := json.NewDecoder(io.LimitReader(r.Body, 16<<20)).Decode(v); err != nil {
+func decodeBody(w http.ResponseWriter, r *http.Request, v any) error {
+	if err := decodeJSONBody(w, r, v, 16<<20); err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			return &httpError{http.StatusRequestEntityTooLarge, errors.New("请求体超过大小限制")}
+		}
 		return &httpError{400, fmt.Errorf("请求格式错误：%w", err)}
 	}
 	return nil
@@ -224,7 +227,7 @@ func (a *API) sftpMkdir(w http.ResponseWriter, r *http.Request) {
 		Path    string `json:"path"`
 		Parents bool   `json:"parents"`
 	}
-	if err := decodeBody(r, &in); err != nil {
+	if err := decodeBody(w, r, &in); err != nil {
 		failStatus(w, err)
 		return
 	}
@@ -261,7 +264,7 @@ func (a *API) sftpCreate(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Path string `json:"path"`
 	}
-	if err := decodeBody(r, &in); err != nil {
+	if err := decodeBody(w, r, &in); err != nil {
 		failStatus(w, err)
 		return
 	}
@@ -310,7 +313,7 @@ func (a *API) sftpRename(w http.ResponseWriter, r *http.Request) {
 		To        string `json:"to"`
 		Overwrite bool   `json:"overwrite"`
 	}
-	if err := decodeBody(r, &in); err != nil {
+	if err := decodeBody(w, r, &in); err != nil {
 		failStatus(w, err)
 		return
 	}
@@ -425,7 +428,7 @@ func (a *API) sftpDelete(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Paths []string `json:"paths"`
 	}
-	if err := decodeBody(r, &in); err != nil {
+	if err := decodeBody(w, r, &in); err != nil {
 		failStatus(w, err)
 		return
 	}
@@ -465,7 +468,7 @@ func (a *API) sftpChmod(w http.ResponseWriter, r *http.Request) {
 		Mode      string   `json:"mode"`
 		Recursive bool     `json:"recursive"`
 	}
-	if err := decodeBody(r, &in); err != nil {
+	if err := decodeBody(w, r, &in); err != nil {
 		failStatus(w, err)
 		return
 	}
@@ -630,7 +633,7 @@ func (a *API) sftpWrite(w http.ResponseWriter, r *http.Request) {
 		Content        string `json:"content"`
 		ExpectedSHA256 string `json:"expected_sha256"`
 	}
-	if err := decodeBody(r, &in); err != nil {
+	if err := decodeBody(w, r, &in); err != nil {
 		failStatus(w, err)
 		return
 	}
@@ -880,7 +883,7 @@ func (a *API) sftpCompress(w http.ResponseWriter, r *http.Request) {
 		Archive string   `json:"archive"`
 		Format  string   `json:"format"`
 	}
-	if err := decodeBody(r, &in); err != nil {
+	if err := decodeBody(w, r, &in); err != nil {
 		failStatus(w, err)
 		return
 	}
@@ -924,7 +927,7 @@ func (a *API) sftpExtract(w http.ResponseWriter, r *http.Request) {
 		Path string `json:"path"`
 		Dest string `json:"dest"`
 	}
-	if err := decodeBody(r, &in); err != nil {
+	if err := decodeBody(w, r, &in); err != nil {
 		failStatus(w, err)
 		return
 	}
