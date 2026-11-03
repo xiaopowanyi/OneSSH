@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/coder/websocket"
@@ -59,7 +60,13 @@ func (a *API) terminal(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 502, err)
 		return
 	}
-	session.Stderr = session.Stdout
+	// StdoutPipe 并不会写入 session.Stdout，所以不能拿 session.Stdout 给 Stderr 赋值：
+	// 那样只是赋了一个 nil，随后被换成 io.Discard，远端 stderr 会被静默丢弃。
+	stderr, err := session.StderrPipe()
+	if err != nil {
+		apiError(w, 502, err)
+		return
+	}
 	// ?cwd= 让「在此处打开终端」直接落在目标目录；目录不存在时 cd 失败也照样进入 shell。
 	// 脚本显式交给 /bin/sh 执行：登录 shell 是 fish、csh 之类的非 POSIX shell 时也能解析，
 	// 最后再 exec 回用户自己的登录 shell。
@@ -103,25 +110,37 @@ func (a *API) terminal(w http.ResponseWriter, r *http.Request) {
 		a.Events.Publish("terminal", map[string]any{"host": host, "action": "open"})
 		defer a.Events.Publish("terminal", map[string]any{"host": host, "action": "close"})
 	}
-	go func() {
+	// coder/websocket 不允许并发 Write，而 stdout 与 stderr 由两个 goroutine 分别读取，
+	// 这里用一个互斥写操作把它们串行化。
+	var writeMu sync.Mutex
+	write := func(data []byte) error {
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		return conn.Write(ctx, websocket.MessageBinary, data)
+	}
+	forward := func(read io.Reader) {
 		buf := make([]byte, 4096)
 		for {
-			n, err := stdout.Read(buf)
+			n, err := read.Read(buf)
 			if n > 0 {
-				if conn.Write(ctx, websocket.MessageBinary, buf[:n]) != nil {
+				if write(buf[:n]) != nil {
 					cancel()
 					return
 				}
 			}
 			if err != nil {
 				if err != io.EOF {
+					writeMu.Lock()
 					_ = conn.Close(websocket.StatusInternalError, err.Error())
+					writeMu.Unlock()
 				}
 				cancel()
 				return
 			}
 		}
-	}()
+	}
+	go forward(stdout)
+	go forward(stderr)
 	for {
 		_, data, err := conn.Read(ctx)
 		if err != nil {

@@ -184,7 +184,12 @@ func (a *AdminAuth) Login(w http.ResponseWriter, r *http.Request) {
 		Password string `json:"password"`
 		Remember bool   `json:"remember"`
 	}
-	if json.NewDecoder(r.Body).Decode(&in) != nil {
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			http.Error(w, "请求体超过大小限制", http.StatusRequestEntityTooLarge)
+			return
+		}
 		http.Error(w, "请求格式错误", http.StatusBadRequest)
 		return
 	}
