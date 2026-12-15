@@ -10,10 +10,10 @@ import { useSystemInfo } from '@/api/account'
 const PREF_KEY = 'onessh-update-check'
 const CACHE_KEY = 'onessh-latest-release'
 const TTL = 12 * 60 * 60 * 1000
-const LATEST_API = 'https://api.github.com/repos/Lynricsy/OneSSH/releases/latest'
+const LATEST_API = 'https://api.github.com/repos/xiaopowanyi/OneSSH/releases/latest'
 
 /** README 的升级说明：Docker 部署要 pull 后再 up -d 重建容器，二进制部署从 Release 下载替换 */
-export const UPGRADE_GUIDE_URL = 'https://github.com/Lynricsy/OneSSH#升级'
+export const UPGRADE_GUIDE_URL = 'https://github.com/xiaopowanyi/OneSSH#升级'
 
 export type LatestRelease = { version: string; url: string }
 

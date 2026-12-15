@@ -1,0 +1,1 @@
+import{j as o,l as s}from"./index-04YYutJe.js";function p({className:r,...e}){return o.jsx("div",{className:s("flex flex-wrap items-center gap-2 border-b border-border px-4 py-2 md:px-6",r),...e})}export{p as T};

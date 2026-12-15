@@ -1,0 +1,1 @@
+function e(t){return t<1024?`${t} B`:t<1048576?`${(t/1024).toFixed(1)} KiB`:`${(t/1048576).toFixed(1)} MiB`}function r(t){return new Date(t*1e3).toLocaleString()}function o(t){return t<1e3?`${t} ms`:t<6e4?`${(t/1e3).toFixed(2)} s`:`${Math.floor(t/6e4)}m ${Math.floor(t%6e4/1e3)}s`}export{e as a,r as b,o as f};

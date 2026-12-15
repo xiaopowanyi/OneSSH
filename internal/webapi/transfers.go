@@ -111,7 +111,7 @@ type transferInput struct {
 
 func (a *API) transferStart(w http.ResponseWriter, r *http.Request) {
 	var in transferInput
-	if err := decodeBody(r, &in); err != nil {
+	if err := decodeBody(w, r, &in); err != nil {
 		failStatus(w, err)
 		return
 	}

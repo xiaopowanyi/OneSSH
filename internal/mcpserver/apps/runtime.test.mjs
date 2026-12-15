@@ -213,6 +213,25 @@ test('宿主没宣告 serverTools 时不发 tools/call', async () => {
   assert.equal(card.sent.length, before);
 });
 
+test('任务卡片按页计数，翻页保留主机筛选和完整游标', async () => {
+  const card = await boot('job_list');
+  const { result } = fixture('job_list');
+  result.structuredContent.next_before = { started_at: 1700000000, id: 'job-2' };
+  card.deliver({ jsonrpc: '2.0', method: 'ui/notifications/tool-input', params: { arguments: { host: 'web-01' } } });
+  card.deliver({ jsonrpc: '2.0', method: 'ui/notifications/tool-result', params: result });
+  const older = () => card.root.querySelectorAll('button').find(button => button.textContent.includes('更早任务'));
+  assert.match(card.root.textContent, /本页任务/);
+  older().click();
+  const call = card.of('tools/call')[0];
+  assert.equal(call.params.name, 'job_list');
+  assert.deepEqual({ ...call.params.arguments }, { host: 'web-01', before_started_at: 1700000000, before_id: 'job-2' });
+  card.deliver({ jsonrpc: '2.0', id: call.id, result: fixture('job_list').result });
+  await settle();
+  assert.equal(older(), undefined);
+  card.root.querySelectorAll('button').find(button => button.getAttribute('data-chrome') === 'back').click();
+  assert.ok(older());
+});
+
 test('导航会把看到的内容同步给模型', async () => {
   const card = await boot('file_list');
   const ctx = await card.ctx();

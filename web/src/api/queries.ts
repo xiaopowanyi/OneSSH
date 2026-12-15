@@ -19,6 +19,8 @@ import type {
   GeoResponse,
   Host,
   HostPayload,
+  JobHistoryCursor,
+  JobHistoryPage,
   JobStatus,
   KeyPayload,
   MemoryBankStat,
@@ -120,11 +122,70 @@ export const useKeys = () =>
 export const useTokens = () =>
   useQuery({ queryKey: queryKeys.tokens, queryFn: () => api<Token[]>('/tokens') })
 
-export const useJobs = () =>
-  useQuery({
-    queryKey: queryKeys.jobs,
-    queryFn: () => api<JobStatus[]>('/jobs'),
+const jobPageSize = 100
+
+// 后端刷新运行中任务时，可能有旧任务刚好退出。取第 100 条已结束任务作为安全边界。
+export function jobHistoryCursor(items: JobStatus[]): JobHistoryCursor | null {
+  const boundary = items.filter((item) => item.job.status !== 'running')[jobPageSize - 1]
+  if (!boundary) return null
+  return { started_at: boundary.job.started_at, id: boundary.job.id }
+}
+
+function fetchJobHistory(before: JobHistoryCursor, signal: AbortSignal) {
+  const params = new URLSearchParams({ before_ts: String(before.started_at), before_id: before.id })
+  return api<JobHistoryPage>(`/jobs/history?${params}`, { signal })
+}
+
+// 与 SQLite 的 ORDER BY started_at DESC, id DESC 保持一致，同秒任务也有稳定顺序。
+export function compareJobs(a: JobStatus, b: JobStatus) {
+  if (a.job.started_at !== b.job.started_at) return b.job.started_at - a.job.started_at
+  if (a.job.id === b.job.id) return 0
+  return a.job.id > b.job.id ? -1 : 1
+}
+
+export function useJobs(historyStart: JobHistoryCursor | null) {
+  const client = useQueryClient()
+  const queryKey = historyStart ? [...queryKeys.jobs, 'expanded', historyStart] : queryKeys.jobs
+  return useQuery({
+    queryKey,
+    initialData: () => client.getQueryData<JobStatus[]>(queryKeys.jobs),
+    gcTime: historyStart ? 0 : undefined,
+    queryFn: async ({ signal }) => {
+      const latest = await api<JobStatus[]>('/jobs', { signal })
+      if (!historyStart) return latest
+
+      // 历史页从第一次展开时的边界向前翻。保留此后被挤出首页的已结束任务，
+      // 运行中状态只以本次响应为准。请求成功后再整体替换，补页失败仍可重试。
+      const previous = client.getQueryData<JobStatus[]>(queryKey) ?? []
+      const completed = previous.filter((item) => item.job.status !== 'running')
+      const rows = new Map(completed.map((item) => [item.job.id, item]))
+      let cursor = jobHistoryCursor(latest)
+      // 两次轮询之间可能新增整页以上的任务，沿游标补到与旧数据相接为止。
+      while (cursor && !rows.has(cursor.id)) {
+        const page = await fetchJobHistory(cursor, signal)
+        const overlaps = page.items.some((item) => rows.has(item.job.id))
+        for (const item of page.items) rows.set(item.job.id, item)
+        if (overlaps) break
+        cursor = page.next_before
+      }
+      for (const item of latest) rows.set(item.job.id, item)
+      return [...rows.values()].sort(compareJobs)
+    },
     refetchInterval: 4000,
+  })
+}
+
+export const useJobHistory = (initialBefore: JobHistoryCursor | null) =>
+  useInfiniteQuery({
+    queryKey: [...queryKeys.jobs, 'history', initialBefore],
+    queryFn: ({ pageParam, signal }) => {
+      if (!pageParam) return Promise.resolve<JobHistoryPage>({ items: [], next_before: null })
+      return fetchJobHistory(pageParam, signal)
+    },
+    initialPageParam: initialBefore,
+    getNextPageParam: (last) => last.next_before ?? undefined,
+    enabled: initialBefore !== null,
+    retry: false,
   })
 
 export const useJobLogs = (id: string, running: boolean) =>

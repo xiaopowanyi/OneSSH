@@ -195,6 +195,19 @@
     data = data || {};
     var entries = listOf(data.jobs).map(shellOf);
     var action = refreshAction(ctx, "job_list", t("重新拉取任务列表", "Reload the job list"));
+    var next = data.next_before;
+    var older = null;
+    if (next && numOf(next.started_at) > 0 && textOf(next.id) && ctx.can("job_list")) {
+      older = ui.button({
+        label: t("更早任务", "Older jobs"),
+        onClick: function () {
+          var args = { before_started_at: next.started_at, before_id: next.id };
+          var host = inputText(ctx, "host");
+          if (host) args.host = host;
+          ctx.navigate("job_list", args, t("更早任务", "Older jobs"));
+        }
+      });
+    }
 
     if (!entries.length) {
       return ui.card({
@@ -202,7 +215,7 @@
         title: t("后台任务", "Background jobs"),
         status: ui.pill("muted", t("没有任务", "No jobs")),
         actions: [action],
-        body: ui.empty(t("当前令牌没有启动过后台任务", "This token has not started any background job"))
+        body: ui.empty(t("本页没有匹配的任务", "No matching jobs on this page"))
       });
     }
 
@@ -225,7 +238,7 @@
        「一枚 info 计数 + 一枚 muted 明细」的头部写法对不上。这里统一收成两枚。
        明细里 lost 不能省——网关连进程状态都确认不了，比人为的 killed 更需要被看见。
        「失败」沿用 exec_many 的措辞，和表格行内的「退出码 N」指的是同一批任务。 */
-    var status = [ui.pill("info", fmt.num(entries.length) + t(" 个", " jobs"))];
+    var status = [ui.pill("info", t("本页 ", "") + fmt.num(entries.length) + t(" 个", " jobs on this page"))];
     var detail = [];
     if (running > 0) detail.push(fmt.num(running) + t(" 运行中", " running"));
     if (killed > 0) detail.push(fmt.num(killed) + t(" 已终止", " killed"));
@@ -235,7 +248,7 @@
     if (detail.length) status.push(ui.pill("muted", detail.join(" · ")));
 
     var summary = ui.metrics([
-      { label: t("任务总数", "Jobs"), value: fmt.num(entries.length) },
+      { label: t("本页任务", "Jobs on this page"), value: fmt.num(entries.length) },
       {
         label: t("运行中", "Running"), value: fmt.num(running), kind: running > 0 ? "info" : "muted",
         hint: unconfirmed > 0 ? fmt.num(unconfirmed) + t(" 个本次连不上主机，只是上次快照", " could not be reached; last known state") : null
@@ -332,7 +345,7 @@
       subtitle: clickable ? t("点击任意一行查看详情", "Click a row for details") : "",
       chips: [hostChip(sharedHost)],
       status: status,
-      actions: [action],
+      actions: [older, action],
       body: ui.stack(summary, table)
     });
   });

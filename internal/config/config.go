@@ -22,6 +22,7 @@ type Config struct {
 	DataDir         string
 	PublicURL       string
 	PollInterval    time.Duration
+	AuditRetention  time.Duration
 	EmbeddingAPIURL string
 	EmbeddingAPIKey string
 	EmbeddingModel  string
@@ -127,6 +128,12 @@ func Load() (Config, error) {
 		return cfg, fmt.Errorf("ONESSH_POLL_INTERVAL 必须是非负整数")
 	}
 	cfg.PollInterval = time.Duration(seconds) * time.Second
+	const day = 24 * time.Hour
+	days, err := strconv.ParseUint(envDefault("ONESSH_AUDIT_RETENTION_DAYS", "0"), 10, 64)
+	if err != nil || days > uint64((1<<63-1)/day) {
+		return cfg, fmt.Errorf("ONESSH_AUDIT_RETENTION_DAYS 必须是 0 到 %d 之间的整数", (1<<63-1)/day)
+	}
+	cfg.AuditRetention = time.Duration(days) * day
 	return cfg, nil
 }
 

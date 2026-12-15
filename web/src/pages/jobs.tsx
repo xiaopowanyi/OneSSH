@@ -1,8 +1,8 @@
 import { ArrowClockwise, ArrowDown, Broadcast, FileText, WarningCircle } from '@phosphor-icons/react'
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { useJobLogs, useJobs, useKillJob, useKillJobs } from '@/api/queries'
-import type { JobStatus } from '@/api/types'
+import { compareJobs, jobHistoryCursor, useJobHistory, useJobLogs, useJobs, useKillJob, useKillJobs } from '@/api/queries'
+import type { JobHistoryCursor, JobStatus } from '@/api/types'
 import { ConfirmDialog } from '@/components/ui/alert-dialog'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -83,7 +83,9 @@ function JobLogs({ job }: { job: JobStatus }) {
 }
 
 export function JobsPage() {
-  const jobs = useJobs()
+  const [historyStart, setHistoryStart] = useState<JobHistoryCursor | null>(null)
+  const jobs = useJobs(historyStart)
+  const history = useJobHistory(historyStart)
   const killJob = useKillJob()
   const killJobs = useKillJobs()
   const navigate = useNavigate()
@@ -93,10 +95,38 @@ export function JobsPage() {
   const [batchConfirm, setBatchConfirm] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
 
+  const rows = useMemo(() => {
+    const byID = new Map<string, JobStatus>()
+    for (const item of jobs.data ?? []) byID.set(item.job.id, item)
+    for (const page of history.data?.pages ?? []) {
+      for (const item of page.items) {
+        if (!byID.has(item.job.id)) byID.set(item.job.id, item)
+      }
+    }
+    return [...byID.values()].sort(compareJobs)
+  }, [jobs.data, history.data])
+
+  const firstCursor = historyStart === null ? jobHistoryCursor(jobs.data ?? []) : null
+  const showMoreHistory =
+    firstCursor !== null ||
+    history.hasNextPage ||
+    (historyStart !== null && (history.isLoading || history.isError))
+
+  const loadMoreHistory = () => {
+    if (historyStart === null) {
+      setHistoryStart(firstCursor)
+      return
+    }
+    if (history.isError) {
+      void history.refetch()
+      return
+    }
+    if (history.hasNextPage) void history.fetchNextPage()
+  }
+
   // 列表每 4 秒轮询：已退出/被终止的任务留在选中态只会误导下一次批量终止，随数据自动剔除
   useEffect(() => {
-    const rows = jobs.data
-    if (!rows) return
+    if (!jobs.data) return
     setSelected((prev) => {
       if (prev.size === 0) return prev
       // 只剔除「响应里确实存在且已不再 running」的任务。反过来按 running 白名单过滤的话，
@@ -108,7 +138,7 @@ export function JobsPage() {
       const next = new Set([...prev].filter((id) => !settled.has(id)))
       return next.size === prev.size ? prev : next
     })
-  }, [jobs.data])
+  }, [jobs.data, rows])
 
   /**
    * 旋转只由点击驱动：把 isFetching 直接绑到 animate-spin 的话，4 秒轮询会让图标无故自转。
@@ -177,9 +207,9 @@ export function JobsPage() {
     },
   ]
 
-  const isEmpty = !jobs.isLoading && jobs.data?.length === 0
-  const knownJobs = (jobs.data ?? []).filter((j) => !j.refresh_error)
-  const unknownCount = (jobs.data?.length ?? 0) - knownJobs.length
+  const isEmpty = !jobs.isLoading && rows.length === 0
+  const knownJobs = rows.filter((j) => !j.refresh_error)
+  const unknownCount = rows.length - knownJobs.length
 
   return (
     <>
@@ -194,7 +224,7 @@ export function JobsPage() {
         }
       />
 
-      {(jobs.data?.length ?? 0) > 0 && (
+      {rows.length > 0 && (
         // refresh_error 的行在表格里显示为「状态未知」，status 只是上次快照，不能计入各状态
         <StatRow
           items={[
@@ -241,7 +271,7 @@ export function JobsPage() {
       ) : (
         <DataTable
           columns={columns}
-          rows={jobs.data}
+          rows={rows}
           rowKey={(item) => item.job.id}
           loading={jobs.isLoading}
           selection={{
@@ -269,6 +299,25 @@ export function JobsPage() {
         />
       )}
 
+      {showMoreHistory && !jobs.isError && (
+        <div className="flex justify-center">
+          <Button
+            variant="outline"
+            loading={history.isFetching}
+            disabled={
+              historyStart !== null &&
+              !history.hasNextPage &&
+              !history.isLoading &&
+              !history.isError
+            }
+            onClick={loadMoreHistory}
+          >
+            <ArrowDown size={14} />
+            {history.isError ? '重试加载历史任务' : '加载更早任务'}
+          </Button>
+        </div>
+      )}
+
       <SelectionBar count={selected.size} onClear={() => setSelected(new Set())}>
         <Button variant="danger" size="sm" onClick={() => setBatchConfirm(true)}>
           终止
@@ -288,7 +337,7 @@ export function JobsPage() {
           <JobLogs
             job={
               // 列表可能已刷新掉这条任务，用只带 id 的占位记录兜底：日志按 job_id 拉取，与它是否还在列表里无关
-              jobs.data.find((item) => item.job.id === logsJobId) ?? {
+              rows.find((item) => item.job.id === logsJobId) ?? {
                 job: {
                   id: logsJobId,
                   host_id: 0,

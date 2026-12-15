@@ -44,8 +44,10 @@ func TestStartCleansRetentionWhenPollingDisabled(t *testing.T) {
 	if err := st.AddMetric(ctx, store.Metric{HostID: 1, Ts: old.UnixMilli(), DisksJSON: "[]"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.AddAudit(ctx, store.Audit{Ts: old.UnixMilli(), Tool: "exec", ParamsJSON: "{}", OK: true}); err != nil {
-		t.Fatal(err)
+	for _, ts := range []time.Time{time.Now().Add(-120 * 24 * time.Hour), old} {
+		if err := st.AddAudit(ctx, store.Audit{Ts: ts.UnixMilli(), Tool: "exec", ParamsJSON: "{}", OK: true}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	artifact := filepath.Join(dataDir, "artifacts", uuid.NewString()+".log")
 	if err := os.WriteFile(artifact, []byte("expired"), 0o600); err != nil {
@@ -67,7 +69,14 @@ func TestStartCleansRetentionWhenPollingDisabled(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(audit) != 1 {
-		t.Fatalf("审计不应按 metrics 保留策略删除: %d", len(audit))
+	if len(audit) != 2 {
+		t.Fatalf("默认应保留全部审计记录，实际剩余 %d 条", len(audit))
+	}
+	withRetention := New(st, nil, execx.New(dataDir), 0)
+	withRetention.AuditRetention = 30 * 24 * time.Hour
+	withRetention.cleanup(ctx)
+	audit, err = st.ListAudit(ctx, nil, nil, nil, nil, "", 0, 10)
+	if err != nil || len(audit) != 1 || audit[0].Ts != old.UnixMilli() {
+		t.Fatalf("配置 30 天保留期后审计记录异常: %v, %v", audit, err)
 	}
 }

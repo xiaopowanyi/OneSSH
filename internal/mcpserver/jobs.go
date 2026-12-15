@@ -34,10 +34,13 @@ type JobIDInput struct {
 	JobID string `json:"job_id" jsonschema:"job_start 返回的任务 ID"`
 }
 type JobListInput struct {
-	Host string `json:"host,omitempty" jsonschema:"只列出该主机的任务，留空表示全部主机"`
+	Host            string `json:"host,omitempty" jsonschema:"只列出该主机的任务，留空表示全部已授权主机"`
+	BeforeStartedAt int64  `json:"before_started_at,omitempty" jsonschema:"使用上次响应 next_before.started_at 继续读取更早的已结束任务"`
+	BeforeID        string `json:"before_id,omitempty" jsonschema:"使用上次响应 next_before.id；须与 before_started_at 同时提供"`
 }
 type JobListOutput struct {
-	Jobs []jobs.Status `json:"jobs"`
+	Jobs       []jobs.Status    `json:"jobs"`
+	NextBefore *store.JobCursor `json:"next_before,omitempty"`
 }
 type JobLogsInput struct {
 	JobID       string `json:"job_id" jsonschema:"job_start 返回的任务 ID"`
@@ -105,7 +108,9 @@ func (s *Server) registerJobs(m *jobs.Manager) {
 	register[JobListInput, JobListOutput](s, &mcp.Tool{
 		Name:  "job_list",
 		Title: "列出后台任务",
-		Description: "列出当前令牌启动过的后台任务，按主机并发登录刷新运行中任务的状态，可用 host 过滤。看不到其他令牌的任务。" +
+		Description: "列出当前令牌启动过的后台任务：全部运行中任务和最近 100 条已结束任务；可用 host 过滤。看不到其他令牌的任务。" +
+			"next_before 不为空时，把其中的 started_at 和 id 作为 before_started_at、before_id 传入，可继续读取更早的已结束任务。历史分页仍会返回全部运行中任务。" +
+			"按主机并发登录刷新运行中任务的状态。" +
 			"刷新整体最多等 8 秒：连不上或超时的任务返回数据库里的上次状态并带 refresh_error，这时 status 只是旧快照，需要确认时稍后再查或用 job_status。",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, DestructiveHint: new(false), IdempotentHint: true, OpenWorldHint: new(true)},
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in JobListInput) (*mcp.CallToolResult, JobListOutput, error) {
@@ -118,11 +123,18 @@ func (s *Server) registerJobs(m *jobs.Manager) {
 			}
 			hostID = &h.ID
 		}
-		list, err := s.Store.ListJobs(ctx, &p.Token.ID, hostID)
+		if (in.BeforeStartedAt == 0) != (in.BeforeID == "") || in.BeforeStartedAt < 0 {
+			return errorResult("before_started_at 和 before_id 必须同时提供，且时间戳不能为负数"), JobListOutput{}, nil
+		}
+		var before *store.JobCursor
+		if in.BeforeStartedAt > 0 {
+			before = &store.JobCursor{StartedAt: in.BeforeStartedAt, ID: in.BeforeID}
+		}
+		list, next, err := s.Store.ListJobsPage(ctx, &p.Token.ID, hostID, before, store.JobHistoryPageSize)
 		if err != nil {
 			return nil, JobListOutput{}, err
 		}
-		return nil, JobListOutput{Jobs: m.RefreshAll(ctx, list)}, nil
+		return nil, JobListOutput{Jobs: m.RefreshAll(ctx, list), NextBefore: next}, nil
 	})
 	register[JobIDInput, jobs.Status](s, &mcp.Tool{
 		Name:  "job_status",

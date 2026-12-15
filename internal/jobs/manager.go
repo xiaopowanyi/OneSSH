@@ -28,6 +28,7 @@ type Manager struct {
 	// cancel 停止 Start 启动的后台维护循环。
 	cancel context.CancelFunc
 }
+
 type JobView struct {
 	ID         string `json:"id"`
 	HostID     int64  `json:"host_id"`
@@ -88,6 +89,8 @@ func view(j store.Job) JobView {
 	}
 	return out
 }
+
+func ViewJob(j store.Job) JobView { return view(j) }
 
 func New(st *store.Store, p *sshpool.Pool, e *execx.Runner, b *events.Bus) *Manager {
 	return &Manager{Store: st, Pool: p, Exec: e, Events: b}
@@ -387,6 +390,7 @@ else printf 'lost::'; wc -c 2>/dev/null < "$d/out.log" || echo 0; fi`
 	}
 	return Status{Job: view(j), LogBytes: size}, nil
 }
+
 func (m *Manager) Logs(ctx context.Context, j store.Job, tailLines int, pattern string, offset int64) (string, error) {
 	h, err := m.Store.GetHost(ctx, j.HostID)
 	if err != nil {

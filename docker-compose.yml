@@ -1,6 +1,6 @@
 services:
   onessh:
-    image: ghcr.io/lynricsy/onessh:latest
+    image: ghcr.io/xiaopowanyi/onessh:latest
     ports:
       - "8866:8866"
     environment:
@@ -10,6 +10,7 @@ services:
       ONESSH_LISTEN: :8866
       ONESSH_DATA_DIR: /data
       ONESSH_PUBLIC_URL: ${ONESSH_PUBLIC_URL:-}
+      ONESSH_AUDIT_RETENTION_DAYS: ${ONESSH_AUDIT_RETENTION_DAYS:-0}
       # 可选：命令级策略（护栏，不是沙箱），默认 off；详细规则见 README「命令策略」
       # ONESSH_COMMAND_POLICY: deny
       # ONESSH_COMMAND_DENY: |

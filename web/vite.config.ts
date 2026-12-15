@@ -14,5 +14,10 @@ export default defineConfig(({ command }) => ({
       'virtual:flags': src(command === 'build' ? 'lib/flags.prod.ts' : 'lib/flags.dev.ts'),
     },
   },
-  server: { proxy: { '/api': 'http://localhost:8866', '/mcp': 'http://localhost:8866' } },
+  server: {
+    proxy: {
+      '/api': { target: 'http://localhost:8866', ws: true },
+      '/mcp': 'http://localhost:8866',
+    },
+  },
 }))

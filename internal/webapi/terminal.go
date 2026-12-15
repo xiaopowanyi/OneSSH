@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -59,7 +61,13 @@ func (a *API) terminal(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 502, err)
 		return
 	}
-	session.Stderr = session.Stdout
+	// StdoutPipe 并不会写入 session.Stdout，所以不能拿 session.Stdout 给 Stderr 赋值：
+	// 那样只是赋了一个 nil，随后被换成 io.Discard，远端 stderr 会被静默丢弃。
+	stderr, err := session.StderrPipe()
+	if err != nil {
+		apiError(w, 502, err)
+		return
+	}
 	// ?cwd= 让「在此处打开终端」直接落在目标目录；目录不存在时 cd 失败也照样进入 shell。
 	// 脚本显式交给 /bin/sh 执行：登录 shell 是 fish、csh 之类的非 POSIX shell 时也能解析，
 	// 最后再 exec 回用户自己的登录 shell。
@@ -80,8 +88,23 @@ func (a *API) terminal(w http.ResponseWriter, r *http.Request) {
 	defer conn.CloseNow()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	terminalID, ok := a.streams.register(cancel)
+	if !ok {
+		_ = conn.Close(websocket.StatusGoingAway, "server shutting down")
+		return
+	}
+	defer a.streams.remove(terminalID)
+	var workers sync.WaitGroup
+	defer func() {
+		cancel()
+		conn.CloseNow()
+		_ = session.Close()
+		workers.Wait()
+	}()
 	// 心跳：防止反向代理与 NAT 在终端空闲时把连接悄悄掐掉
+	workers.Add(1)
 	go func() {
+		defer workers.Done()
 		ticker := time.NewTicker(25 * time.Second)
 		defer ticker.Stop()
 		for {
@@ -103,25 +126,13 @@ func (a *API) terminal(w http.ResponseWriter, r *http.Request) {
 		a.Events.Publish("terminal", map[string]any{"host": host, "action": "open"})
 		defer a.Events.Publish("terminal", map[string]any{"host": host, "action": "close"})
 	}
-	go func() {
-		buf := make([]byte, 4096)
-		for {
-			n, err := stdout.Read(buf)
-			if n > 0 {
-				if conn.Write(ctx, websocket.MessageBinary, buf[:n]) != nil {
-					cancel()
-					return
-				}
-			}
-			if err != nil {
-				if err != io.EOF {
-					_ = conn.Close(websocket.StatusInternalError, err.Error())
-				}
-				cancel()
-				return
-			}
-		}
-	}()
+	forward := terminalForwarder(cancel, func(data []byte) error {
+		return conn.Write(ctx, websocket.MessageBinary, data)
+	}, func(err error) {
+		_ = conn.Close(websocket.StatusInternalError, err.Error())
+	})
+	workers.Go(func() { forward(stdout) })
+	workers.Go(func() { forward(stderr) })
 	for {
 		_, data, err := conn.Read(ctx)
 		if err != nil {
@@ -139,6 +150,41 @@ func (a *API) terminal(w http.ResponseWriter, r *http.Request) {
 		case "resize":
 			if msg.Cols > 0 && msg.Rows > 0 {
 				_ = session.WindowChange(msg.Rows, msg.Cols)
+			}
+		}
+	}
+}
+
+// 两路输出共享一个 WebSocket。单路 EOF 只结束该路，读写失败才提前结束会话。
+func terminalForwarder(cancel context.CancelFunc, write func([]byte) error, readFailed func(error)) func(io.Reader) {
+	var writeMu sync.Mutex
+	var remaining atomic.Int32
+	remaining.Store(2)
+	return func(stream io.Reader) {
+		buf := make([]byte, 4096)
+		for {
+			n, err := stream.Read(buf)
+			if n > 0 {
+				writeMu.Lock()
+				writeErr := write(buf[:n])
+				writeMu.Unlock()
+				if writeErr != nil {
+					cancel()
+					return
+				}
+			}
+			if err == io.EOF {
+				if remaining.Add(-1) == 0 {
+					cancel()
+				}
+				return
+			}
+			if err != nil {
+				writeMu.Lock()
+				readFailed(err)
+				writeMu.Unlock()
+				cancel()
+				return
 			}
 		}
 	}

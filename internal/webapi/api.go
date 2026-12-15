@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"slices"
 	"strconv"
@@ -47,6 +46,7 @@ type API struct {
 	System SystemInfo
 	// Runtime 是控制台可修改的运行配置；为空时（如单元测试）/settings/runtime 返回 404，自动定位按关闭处理
 	Runtime *RuntimeSettings
+	streams streamRegistry
 }
 
 func NewAPI(st *store.Store, box *cryptox.Box, pool *sshpool.Pool, hosts *hostmanager.Manager, exec *execx.Runner, files *files.Manager, jobs *jobs.Manager, mon *monitor.Manager, memory *memoryx.Engine, bus *events.Bus) *API {
@@ -75,6 +75,7 @@ func (a *API) Handler() http.Handler {
 	mux.HandleFunc("DELETE /tokens/{id}", a.token)
 	mux.HandleFunc("GET /tool-groups", a.toolGroups)
 	mux.HandleFunc("GET /jobs", a.jobsList)
+	mux.HandleFunc("GET /jobs/history", a.jobsHistory)
 	mux.HandleFunc("POST /jobs/{id}/kill", a.jobKill)
 	mux.HandleFunc("GET /jobs/{id}/logs", a.jobLogs)
 	mux.HandleFunc("GET /command-runs", a.commandRuns)
@@ -115,6 +116,22 @@ func (a *API) Handler() http.Handler {
 	mux.HandleFunc("GET /events", a.sse)
 	mux.HandleFunc("GET /ws/terminal", a.terminal)
 	return mux
+}
+
+const maxJSONBodyBytes = 64 << 10
+
+func decodeJSONBody(w http.ResponseWriter, r *http.Request, dst any, limit int64) error {
+	r.Body = http.MaxBytesReader(w, r.Body, limit)
+	return json.NewDecoder(r.Body).Decode(dst)
+}
+
+func decodeJSONError(w http.ResponseWriter, err error) {
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) {
+		apiError(w, http.StatusRequestEntityTooLarge, errors.New("请求体超过大小限制"))
+		return
+	}
+	apiError(w, http.StatusBadRequest, err)
 }
 func jsonOut(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
@@ -159,8 +176,8 @@ func (a *API) hosts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in hostInput
-	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-		apiError(w, 400, err)
+	if err := decodeJSONBody(w, r, &in, maxJSONBodyBytes); err != nil {
+		decodeJSONError(w, err)
 		return
 	}
 	h, err := a.Hosts.Create(r.Context(), in)
@@ -185,8 +202,8 @@ func (a *API) host(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in hostInput
-	if err = json.NewDecoder(r.Body).Decode(&in); err != nil {
-		apiError(w, 400, err)
+	if err = decodeJSONBody(w, r, &in, maxJSONBodyBytes); err != nil {
+		decodeJSONError(w, err)
 		return
 	}
 	h, err := a.Hosts.Update(r.Context(), id, in)
@@ -260,8 +277,8 @@ func (a *API) keys(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in keyInput
-	if err := json.NewDecoder(io.LimitReader(r.Body, 4*sshkeys.MaxPrivateKeyBytes)).Decode(&in); err != nil {
-		apiError(w, 400, err)
+	if err := decodeJSONBody(w, r, &in, 4*sshkeys.MaxPrivateKeyBytes); err != nil {
+		decodeJSONError(w, err)
 		return
 	}
 	// 校验、加密与错误分类统一交给 hostmanager.CreateKey，与 MCP key_generate / key_import 一致
@@ -341,22 +358,21 @@ func normalizeTokenCommandPolicy(policy *cmdpolicy.TokenPolicy) (*cmdpolicy.Toke
 
 func (a *API) tokens(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet {
-		list, err := a.Store.ListTokens(r.Context())
+		list, err := a.Store.ListTokensWithHosts(r.Context())
 		if err != nil {
 			apiError(w, 500, err)
 			return
 		}
 		out := make([]tokenView, 0, len(list))
-		for _, t := range list {
-			ids, _ := a.Store.TokenHostIDs(r.Context(), t.ID)
-			out = append(out, tokenView{Token: t, HostIDs: ids})
+		for _, item := range list {
+			out = append(out, tokenView{Token: item.Token, HostIDs: item.HostIDs})
 		}
 		jsonOut(w, 200, out)
 		return
 	}
 	var in tokenInput
-	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-		apiError(w, 400, err)
+	if err := decodeJSONBody(w, r, &in, maxJSONBodyBytes); err != nil {
+		decodeJSONError(w, err)
 		return
 	}
 	disabled, err := normalizeTokenDisabledTools(in.DisabledTools)
@@ -398,8 +414,8 @@ func (a *API) token(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodPut:
 		var in tokenInput
-		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-			apiError(w, 400, err)
+		if err := decodeJSONBody(w, r, &in, maxJSONBodyBytes); err != nil {
+			decodeJSONError(w, err)
 			return
 		}
 		disabled, err := normalizeTokenDisabledTools(in.DisabledTools)
@@ -446,22 +462,64 @@ func (a *API) token(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 405, fmt.Errorf("method not allowed"))
 	}
 }
-func (a *API) jobsList(w http.ResponseWriter, r *http.Request) {
-	var hostID *int64
-	if name := r.URL.Query().Get("host"); name != "" {
-		h, err := a.Store.GetHostByName(r.Context(), name)
-		if err != nil {
-			apiError(w, 404, err)
-			return
-		}
-		hostID = &h.ID
+func (a *API) resolveHostFilter(ctx context.Context, r *http.Request) (*int64, error) {
+	name := r.URL.Query().Get("host")
+	if name == "" {
+		return nil, nil
 	}
-	list, err := a.Store.ListJobs(r.Context(), nil, hostID)
+	h, err := a.Store.GetHostByName(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	return &h.ID, nil
+}
+
+func (a *API) jobsList(w http.ResponseWriter, r *http.Request) {
+	hostID, err := a.resolveHostFilter(r.Context(), r)
+	if err != nil {
+		apiError(w, 404, err)
+		return
+	}
+	list, err := a.Store.ListJobDashboard(r.Context(), hostID)
 	if err != nil {
 		apiError(w, 500, err)
 		return
 	}
 	jsonOut(w, 200, a.Jobs.RefreshAll(r.Context(), list))
+}
+
+type jobHistoryResponse struct {
+	Items      []jobs.Status    `json:"items"`
+	NextBefore *store.JobCursor `json:"next_before"`
+}
+
+func (a *API) jobsHistory(w http.ResponseWriter, r *http.Request) {
+	hostID, err := a.resolveHostFilter(r.Context(), r)
+	if err != nil {
+		apiError(w, 404, err)
+		return
+	}
+	startedRaw, id := r.URL.Query().Get("before_ts"), r.URL.Query().Get("before_id")
+	if startedRaw == "" || id == "" {
+		apiError(w, http.StatusBadRequest, errors.New("before_ts 和 before_id 必须同时提供"))
+		return
+	}
+	startedAt, err := strconv.ParseInt(startedRaw, 10, 64)
+	if err != nil || startedAt <= 0 {
+		apiError(w, http.StatusBadRequest, errors.New("before_ts 无效"))
+		return
+	}
+	before := &store.JobCursor{StartedAt: startedAt, ID: id}
+	list, next, err := a.Store.ListJobHistory(r.Context(), hostID, before, store.JobHistoryPageSize)
+	if err != nil {
+		apiError(w, http.StatusInternalServerError, err)
+		return
+	}
+	out := jobHistoryResponse{Items: make([]jobs.Status, 0, len(list)), NextBefore: next}
+	for _, j := range list {
+		out.Items = append(out.Items, jobs.Status{Job: jobs.ViewJob(j), LogBytes: j.LogBytes})
+	}
+	jsonOut(w, 200, out)
 }
 func (a *API) jobKill(w http.ResponseWriter, r *http.Request) {
 	j, err := a.Store.GetJob(r.Context(), r.PathValue("id"))
@@ -601,16 +659,30 @@ func (a *API) sse(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 500, fmt.Errorf("不支持 SSE"))
 		return
 	}
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	id, ok := a.streams.register(cancel)
+	if !ok {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return
+	}
+	defer a.streams.remove(id)
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	ch, unsubscribe := a.Events.Subscribe()
 	defer unsubscribe()
+	flusher.Flush()
 	for {
 		select {
-		case <-r.Context().Done():
+		case <-ctx.Done():
 			return
-		case e := <-ch:
-			fmt.Fprintf(w, "data: %s\n\n", e.JSON())
+		case e, ok := <-ch:
+			if !ok {
+				return
+			}
+			if _, err := fmt.Fprintf(w, "data: %s\n\n", e.JSON()); err != nil {
+				return
+			}
 			flusher.Flush()
 		}
 	}

@@ -11,7 +11,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log"
 	"net/http"
 	"os"
@@ -184,7 +183,12 @@ func (a *AdminAuth) Login(w http.ResponseWriter, r *http.Request) {
 		Password string `json:"password"`
 		Remember bool   `json:"remember"`
 	}
-	if json.NewDecoder(r.Body).Decode(&in) != nil {
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			http.Error(w, "请求体超过大小限制", http.StatusRequestEntityTooLarge)
+			return
+		}
 		http.Error(w, "请求格式错误", http.StatusBadRequest)
 		return
 	}
@@ -462,8 +466,8 @@ func (a *AdminAuth) accountPassword(w http.ResponseWriter, r *http.Request) {
 		Current string `json:"current"`
 		New     string `json:"new"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 4<<10)).Decode(&in); err != nil {
-		apiError(w, 400, err)
+	if err := decodeJSONBody(w, r, &in, 4<<10); err != nil {
+		decodeJSONError(w, err)
 		return
 	}
 	ip := clientIP(r)
@@ -519,8 +523,8 @@ func (a *AdminAuth) accountProfile(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Username string `json:"username"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 4<<10)).Decode(&in); err != nil {
-		apiError(w, 400, err)
+	if err := decodeJSONBody(w, r, &in, 4<<10); err != nil {
+		decodeJSONError(w, err)
 		return
 	}
 	name := strings.TrimSpace(in.Username)

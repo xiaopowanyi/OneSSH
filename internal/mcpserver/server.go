@@ -50,9 +50,10 @@ type Options struct {
 	DataDir string
 	// PublicURL 必须是已规范化的来源地址（无尾斜杠、无路径），由 oauthserver.New 校验后传入；
 	// 这里不再做第二次归一，避免同一份规则出现两套实现。
-	PublicURL    string
-	PollInterval time.Duration
-	SearchHelper bool
+	PublicURL      string
+	PollInterval   time.Duration
+	AuditRetention time.Duration
+	SearchHelper   bool
 	// MCPApps 控制是否发布 MCP Apps 卡片资源。
 	MCPApps bool
 	// DisabledTools 列出不对外暴露的工具组，同时决定服务器提示词里能提到哪些工具。
@@ -73,6 +74,7 @@ func New(st *store.Store, pool *sshpool.Pool, bus *events.Bus, hosts *hostmanage
 	s.Jobs = jobs.New(st, pool, s.Exec, bus)
 	s.Files = files.New(pool, s.Exec)
 	s.Monitor = monitor.New(st, pool, s.Exec, opts.PollInterval)
+	s.Monitor.AuditRetention = opts.AuditRetention
 	s.MCP = newProtocolServer(opts.PublicURL, serverInstructions(opts.DisabledTools, opts.CommandPolicy.Active(), opts.PathPolicy.Active()))
 	// 卡片资产在编译期内嵌，组装失败只可能是资产本身有问题，属于必须立刻暴露的构建错误。
 	apps, err := newAppCatalog(opts.MCPApps, opts.DisabledTools)

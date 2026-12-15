@@ -97,6 +97,24 @@ func TestLoadRuntimeOverridableDefaults(t *testing.T) {
 	}
 }
 
+func TestAuditRetentionDays(t *testing.T) {
+	t.Setenv("ONESSH_MASTER_KEY", strings.Repeat("01", 32))
+	t.Setenv("ONESSH_ADMIN_PASSWORD", "test-password")
+	for raw, want := range map[string]time.Duration{"": 0, "0": 0, "30": 30 * 24 * time.Hour} {
+		t.Setenv("ONESSH_AUDIT_RETENTION_DAYS", raw)
+		cfg, err := Load()
+		if err != nil || cfg.AuditRetention != want {
+			t.Fatalf("保留天数 %q 对应的时长为 %v，期望 %v，错误 %v", raw, cfg.AuditRetention, want, err)
+		}
+	}
+	for _, raw := range []string{"-1", "abc", "106752"} {
+		t.Setenv("ONESSH_AUDIT_RETENTION_DAYS", raw)
+		if _, err := Load(); err == nil {
+			t.Fatalf("接受了非法保留天数 %q", raw)
+		}
+	}
+}
+
 func TestLoadGeoIP(t *testing.T) {
 	t.Setenv("ONESSH_MASTER_KEY", strings.Repeat("01", 32))
 	t.Setenv("ONESSH_ADMIN_PASSWORD", "test-password")
